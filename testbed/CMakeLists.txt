@@ -32,6 +32,24 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 # Compile shaders
+set(SHADER_FILES
+    shader.vert
+    shader.frag
+    shadow.vert
+)
+
+foreach(SHADER ${SHADER_FILES})
+    get_filename_component(SHADER_NAME ${SHADER} NAME)
+    add_custom_command(
+        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders/${SHADER_NAME}.spv
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
+        COMMAND glslangValidator -V ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER} -o ${CMAKE_CURRENT_BINARY_DIR}/shaders/${SHADER_NAME}.spv
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}
+        COMMENT "Compiling ${SHADER} shader"
+    )
+    list(APPEND SHADER_OUTPUTS ${CMAKE_CURRENT_BINARY_DIR}/shaders/${SHADER_NAME}.spv)
+endforeach()
+
 find_program(GLSLC_FOUND glslc)
 if(GLSLC_FOUND)
 	set(_SHADER_BINARIES)
