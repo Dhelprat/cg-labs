@@ -20,7 +20,6 @@ struct Vertex {
 	veekay::vec3 position;
 	veekay::vec3 normal;
 	veekay::vec2 uv;
-	// NOTE: You can add more attributes
 };
 
 struct SceneUniforms {
@@ -41,9 +40,9 @@ struct Mesh {
 struct Transform {
 	veekay::vec3 position = {};
 	veekay::vec3 scale = {1.0f, 1.0f, 1.0f};
-	veekay::vec3 rotation = {};
+	veekay::vec3 rotation = {}; // углы в радианах
 
-	// NOTE: Model matrix (translation, rotation and scaling)
+	// Матрица модели (перемещение, вращение и масштабирование)
 	veekay::mat4 matrix() const;
 };
 
@@ -59,29 +58,33 @@ struct Camera {
 	constexpr static float default_far_plane = 100.0f;
 
 	veekay::vec3 position = {};
-	veekay::vec3 rotation = {};
+	veekay::vec3 rotation = {}; // углы в радианах
 
 	float fov = default_fov;
 	float near_plane = default_near_plane;
 	float far_plane = default_far_plane;
 
-	// NOTE: View matrix of camera (inverse of a transform)
+	// Матрица вида камеры (обратная трансформация)
 	veekay::mat4 view() const;
 
-	// NOTE: View and projection composition
+	// Комбинированная матрица вида и проекции
 	veekay::mat4 view_projection(float aspect_ratio) const;
 };
 
-// NOTE: Scene objects
+// Объекты сцены
 inline namespace {
 	Camera camera{
-		.position = {0.0f, -0.5f, -3.0f}
+		.position = {0.0f, 0.0f, -3.0f} // Камера смотрит на куб
 	};
 
 	std::vector<Model> models;
+	
+	// Переменные анимации
+	float rotation_speed = 45.0f; // градусы в секунду
+	double last_time = 0.0; // для вычисления delta_time
 }
 
-// NOTE: Vulkan objects
+// Объекты Vulkan
 inline namespace {
 	VkShaderModule vertex_shader_module;
 	VkShaderModule fragment_shader_module;
@@ -96,44 +99,65 @@ inline namespace {
 	veekay::graphics::Buffer* scene_uniforms_buffer;
 	veekay::graphics::Buffer* model_uniforms_buffer;
 
-	Mesh plane_mesh;
 	Mesh cube_mesh;
 
 	veekay::graphics::Texture* missing_texture;
 	VkSampler missing_texture_sampler;
-
-	veekay::graphics::Texture* texture;
-	VkSampler texture_sampler;
 }
 
+// Вспомогательная функция: градусы  в радианы
 float toRadians(float degrees) {
 	return degrees * float(M_PI) / 180.0f;
 }
 
+// Вспомогательная функция: радианы в градусы
+float toDegrees(float radians) {
+	return radians * 180.0f / float(M_PI);
+}
+
+// Построение матрицы модели из компонентов трансформации
 veekay::mat4 Transform::matrix() const {
-	// TODO: Scaling and rotation
-
+	// Матрица масштабирования
+	auto s = veekay::mat4::scaling(scale);
+	
+	// Матрицы вращения вокруг осей X, Y, Z
+	// mat4::rotation принимает (ось, угол_в_радианах)
+	auto rx = veekay::mat4::rotation({1.0f, 0.0f, 0.0f}, rotation.x);
+	auto ry = veekay::mat4::rotation({0.0f, 1.0f, 0.0f}, rotation.y);
+	auto rz = veekay::mat4::rotation({0.0f, 0.0f, 1.0f}, rotation.z);
+	
+	// Матрица перемещения
 	auto t = veekay::mat4::translation(position);
-
-	return t;
+	
+	// Комбинируем трансформации: T * Rz * Ry * Rx * S
+	// (применяется справа налево: сначала масштаб, потом повороты, потом перемещение)
+	return t * rz * ry * rx * s;
 }
 
+// Построение матрицы вида из позиции и поворота камеры
 veekay::mat4 Camera::view() const {
-	// TODO: Rotation
-
+	// Для view-матрицы применяем обратные трансформации
+	// Сначала обратный поворот, потом обратное перемещение
+	
+	auto rx = veekay::mat4::rotation({1.0f, 0.0f, 0.0f}, -rotation.x);
+	auto ry = veekay::mat4::rotation({0.0f, 1.0f, 0.0f}, -rotation.y);
+	auto rz = veekay::mat4::rotation({0.0f, 0.0f, 1.0f}, -rotation.z);
+	
 	auto t = veekay::mat4::translation(-position);
-
-	return t;
+	
+	// Rx * Ry * Rz * T
+	return rx * ry * rz * t;
 }
 
+// Комбинированная матрица вида-проекции
 veekay::mat4 Camera::view_projection(float aspect_ratio) const {
+	// Перспективная проекция
 	auto projection = veekay::mat4::projection(fov, aspect_ratio, near_plane, far_plane);
 
 	return view() * projection;
 }
 
-// NOTE: Loads shader byte code from file
-// NOTE: Your shaders are compiled via CMake with this code too, look it up
+// Загрузка шейдерного модуля из скомпилированного SPIR-V файла
 VkShaderModule loadShaderModule(const char* path) {
 	std::ifstream file(path, std::ios::binary | std::ios::ate);
 	size_t size = file.tellg();
@@ -149,19 +173,20 @@ VkShaderModule loadShaderModule(const char* path) {
 	};
 
 	VkShaderModule result;
-	if (vkCreateShaderModule(veekay::app.vk_device, &
-	                         info, nullptr, &result) != VK_SUCCESS) {
+	if (vkCreateShaderModule(veekay::app.vk_device, &info, nullptr, &result) != VK_SUCCESS) {
 		return nullptr;
 	}
 
 	return result;
 }
 
+// Инициализация: создание графического пайплайна, буферов, мешей
 void initialize(VkCommandBuffer cmd) {
 	VkDevice& device = veekay::app.vk_device;
 	VkPhysicalDevice& physical_device = veekay::app.vk_physical_device;
 
-	{ // NOTE: Build graphics pipeline
+	{ // Построение графического пайплайна
+		// Загрузка вершинного шейдера
 		vertex_shader_module = loadShaderModule("./shaders/shader.vert.spv");
 		if (!vertex_shader_module) {
 			std::cerr << "Failed to load Vulkan vertex shader from file\n";
@@ -169,6 +194,7 @@ void initialize(VkCommandBuffer cmd) {
 			return;
 		}
 
+		// Загрузка фрагментного шейдера
 		fragment_shader_module = loadShaderModule("./shaders/shader.frag.spv");
 		if (!fragment_shader_module) {
 			std::cerr << "Failed to load Vulkan fragment shader from file\n";
@@ -178,7 +204,7 @@ void initialize(VkCommandBuffer cmd) {
 
 		VkPipelineShaderStageCreateInfo stage_infos[2];
 
-		// NOTE: Vertex shader stage
+		// Стадия вершинного шейдера
 		stage_infos[0] = VkPipelineShaderStageCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_VERTEX_BIT,
@@ -186,7 +212,7 @@ void initialize(VkCommandBuffer cmd) {
 			.pName = "main",
 		};
 
-		// NOTE: Fragment shader stage
+		// Стадия фрагментного шейдера
 		stage_infos[1] = VkPipelineShaderStageCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -194,36 +220,35 @@ void initialize(VkCommandBuffer cmd) {
 			.pName = "main",
 		};
 
-		// NOTE: How many bytes does a vertex take?
+		// Описание формата вершины (сколько байт занимает одна вершина)
 		VkVertexInputBindingDescription buffer_binding{
 			.binding = 0,
 			.stride = sizeof(Vertex),
 			.inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
 		};
 
-		// NOTE: Declare vertex attributes
+		// Описание атрибутов вершины (position, normal, uv)
 		VkVertexInputAttributeDescription attributes[] = {
 			{
-				.location = 0, // NOTE: First attribute
-				.binding = 0, // NOTE: First vertex buffer
-				.format = VK_FORMAT_R32G32B32_SFLOAT, // NOTE: 3-component vector of floats
-				.offset = offsetof(Vertex, position), // NOTE: Offset of "position" field in a Vertex struct
+				.location = 0, // position
+				.binding = 0,
+				.format = VK_FORMAT_R32G32B32_SFLOAT, // vec3
+				.offset = offsetof(Vertex, position),
 			},
 			{
-				.location = 1,
+				.location = 1, // normal
 				.binding = 0,
-				.format = VK_FORMAT_R32G32B32_SFLOAT,
+				.format = VK_FORMAT_R32G32B32_SFLOAT, // vec3
 				.offset = offsetof(Vertex, normal),
 			},
 			{
-				.location = 2,
+				.location = 2, // uv
 				.binding = 0,
-				.format = VK_FORMAT_R32G32_SFLOAT,
+				.format = VK_FORMAT_R32G32_SFLOAT, // vec2
 				.offset = offsetof(Vertex, uv),
 			},
 		};
 
-		// NOTE: Describe inputs
 		VkPipelineVertexInputStateCreateInfo input_state_info{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
 			.vertexBindingDescriptionCount = 1,
@@ -232,25 +257,22 @@ void initialize(VkCommandBuffer cmd) {
 			.pVertexAttributeDescriptions = attributes,
 		};
 
-		// NOTE: Every three vertices make up a triangle,
-		//       so our vertex buffer contains a "list of triangles"
+		// Топология примитивов: список треугольников
 		VkPipelineInputAssemblyStateCreateInfo assembly_state_info{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
 			.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
 		};
 
-		// NOTE: Declare clockwise triangle order as front-facing
-		//       Discard triangles that are facing away
-		//       Fill triangles, don't draw lines instaed
+		// Настройки растеризации
 		VkPipelineRasterizationStateCreateInfo raster_info{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-			.polygonMode = VK_POLYGON_MODE_FILL,
-			.cullMode = VK_CULL_MODE_BACK_BIT,
-			.frontFace = VK_FRONT_FACE_CLOCKWISE,
+			.polygonMode = VK_POLYGON_MODE_FILL, // Заливка треугольников
+			.cullMode = VK_CULL_MODE_BACK_BIT,   // Отсечение задних граней
+			.frontFace = VK_FRONT_FACE_CLOCKWISE, // По часовой стрелке = передняя грань
 			.lineWidth = 1.0f,
 		};
 
-		// NOTE: Use 1 sample per pixel
+		// Мультисэмплинг отключен
 		VkPipelineMultisampleStateCreateInfo sample_info{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
 			.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
@@ -258,6 +280,7 @@ void initialize(VkCommandBuffer cmd) {
 			.minSampleShading = 1.0f,
 		};
 
+		// Viewport на всё окно
 		VkViewport viewport{
 			.x = 0.0f,
 			.y = 0.0f,
@@ -272,18 +295,15 @@ void initialize(VkCommandBuffer cmd) {
 			.extent = {veekay::app.window_width, veekay::app.window_height},
 		};
 
-		// NOTE: Let rasterizer draw on the entire window
 		VkPipelineViewportStateCreateInfo viewport_info{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
-
 			.viewportCount = 1,
 			.pViewports = &viewport,
-
 			.scissorCount = 1,
 			.pScissors = &scissor,
 		};
 
-		// NOTE: Let rasterizer perform depth-testing and overwrite depth values on condition pass
+		// Включение depth-тестирования
 		VkPipelineDepthStencilStateCreateInfo depth_info{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
 			.depthTestEnable = true,
@@ -291,7 +311,7 @@ void initialize(VkCommandBuffer cmd) {
 			.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
 		};
 
-		// NOTE: Let fragment shader write all the color channels
+		// Настройка цветового блендинга (без блендинга, просто перезапись)
 		VkPipelineColorBlendAttachmentState attachment_info{
 			.colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
 			                  VK_COLOR_COMPONENT_G_BIT |
@@ -299,17 +319,15 @@ void initialize(VkCommandBuffer cmd) {
 			                  VK_COLOR_COMPONENT_A_BIT,
 		};
 
-		// NOTE: Let rasterizer just copy resulting pixels onto a buffer, don't blend
 		VkPipelineColorBlendStateCreateInfo blend_info{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-
 			.logicOpEnable = false,
 			.logicOp = VK_LOGIC_OP_COPY,
-
 			.attachmentCount = 1,
 			.pAttachments = &attachment_info
 		};
 
+		// Создание пула дескрипторов
 		{
 			VkDescriptorPoolSize pools[] = {
 				{
@@ -333,15 +351,16 @@ void initialize(VkCommandBuffer cmd) {
 				.pPoolSizes = pools,
 			};
 
-			if (vkCreateDescriptorPool(device, &info, nullptr,
-			                           &descriptor_pool) != VK_SUCCESS) {
+			if (vkCreateDescriptorPool(device, &info, nullptr, &descriptor_pool) != VK_SUCCESS) {
 				std::cerr << "Failed to create Vulkan descriptor pool\n";
 				veekay::app.running = false;
 				return;
 			}
 		}
 
-		// NOTE: Descriptor set layout specification
+		// Создание layout для descriptor set
+		// binding 0: SceneUniforms (view_projection)
+		// binding 1: ModelUniforms (model matrix, color) - динамический
 		{
 			VkDescriptorSetLayoutBinding bindings[] = {
 				{
@@ -364,14 +383,14 @@ void initialize(VkCommandBuffer cmd) {
 				.pBindings = bindings,
 			};
 
-			if (vkCreateDescriptorSetLayout(device, &info, nullptr,
-			                                &descriptor_set_layout) != VK_SUCCESS) {
+			if (vkCreateDescriptorSetLayout(device, &info, nullptr, &descriptor_set_layout) != VK_SUCCESS) {
 				std::cerr << "Failed to create Vulkan descriptor set layout\n";
 				veekay::app.running = false;
 				return;
 			}
 		}
 
+		// Выделение descriptor set
 		{
 			VkDescriptorSetAllocateInfo info{
 				.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -387,21 +406,20 @@ void initialize(VkCommandBuffer cmd) {
 			}
 		}
 
-		// NOTE: Declare external data sources, only push constants this time
+		// Создание pipeline layout
 		VkPipelineLayoutCreateInfo layout_info{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
 			.setLayoutCount = 1,
 			.pSetLayouts = &descriptor_set_layout,
 		};
 
-		// NOTE: Create pipeline layout
-		if (vkCreatePipelineLayout(device, &layout_info,
-		                           nullptr, &pipeline_layout) != VK_SUCCESS) {
+		if (vkCreatePipelineLayout(device, &layout_info, nullptr, &pipeline_layout) != VK_SUCCESS) {
 			std::cerr << "Failed to create Vulkan pipeline layout\n";
 			veekay::app.running = false;
 			return;
 		}
 		
+		// Создание графического пайплайна
 		VkGraphicsPipelineCreateInfo info{
 			.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
 			.stageCount = 2,
@@ -417,15 +435,14 @@ void initialize(VkCommandBuffer cmd) {
 			.renderPass = veekay::app.vk_render_pass,
 		};
 
-		// NOTE: Create graphics pipeline
-		if (vkCreateGraphicsPipelines(device, nullptr,
-		                              1, &info, nullptr, &pipeline) != VK_SUCCESS) {
+		if (vkCreateGraphicsPipelines(device, nullptr, 1, &info, nullptr, &pipeline) != VK_SUCCESS) {
 			std::cerr << "Failed to create Vulkan pipeline\n";
 			veekay::app.running = false;
 			return;
 		}
 	}
 
+	// Создание uniform буферов
 	scene_uniforms_buffer = new veekay::graphics::Buffer(
 		sizeof(SceneUniforms),
 		nullptr,
@@ -436,7 +453,7 @@ void initialize(VkCommandBuffer cmd) {
 		nullptr,
 		VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
 
-	// NOTE: This texture and sampler is used when texture could not be loaded
+	// Создание заглушки для текстуры (не используется, но требуется для совместимости)
 	{
 		VkSamplerCreateInfo info{
 			.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -459,6 +476,7 @@ void initialize(VkCommandBuffer cmd) {
 		                                                pixels);
 	}
 
+	// Связывание буферов с descriptor set
 	{
 		VkDescriptorBufferInfo buffer_infos[] = {
 			{
@@ -498,82 +516,65 @@ void initialize(VkCommandBuffer cmd) {
 		                       write_infos, 0, nullptr);
 	}
 
-	// NOTE: Plane mesh initialization
-	{
-		// (v0)------(v1)
-		//  |  \       |
-		//  |   `--,   |
-		//  |       \  |
-		// (v3)------(v2)
-		std::vector<Vertex> vertices = {
-			{{-5.0f, 0.0f, 5.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f}},
-			{{5.0f, 0.0f, 5.0f}, {0.0f, -1.0f, 0.0f}, {1.0f, 0.0f}},
-			{{5.0f, 0.0f, -5.0f}, {0.0f, -1.0f, 0.0f}, {1.0f, 1.0f}},
-			{{-5.0f, 0.0f, -5.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f}},
-		};
-
-		std::vector<uint32_t> indices = {
-			0, 1, 2, 2, 3, 0
-		};
-
-		plane_mesh.vertex_buffer = new veekay::graphics::Buffer(
-			vertices.size() * sizeof(Vertex), vertices.data(),
-			VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-
-		plane_mesh.index_buffer = new veekay::graphics::Buffer(
-			indices.size() * sizeof(uint32_t), indices.data(),
-			VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-
-		plane_mesh.indices = uint32_t(indices.size());
-	}
-
-	// NOTE: Cube mesh initialization
+	// Создание меша куба
+	// Куб имеет 8 вершин, но для корректного освещения и текстурирования
+	// нужно дублировать вершины для каждой грани (24 вершины)
+	// 36 индексов = 12 треугольников = 6 граней * 2 треугольника
 	{
 		std::vector<Vertex> vertices = {
+			// Задняя грань (Z-)
 			{{-0.5f, -0.5f, -0.5f}, {0.0f, 0.0f, -1.0f}, {0.0f, 0.0f}},
 			{{+0.5f, -0.5f, -0.5f}, {0.0f, 0.0f, -1.0f}, {1.0f, 0.0f}},
 			{{+0.5f, +0.5f, -0.5f}, {0.0f, 0.0f, -1.0f}, {1.0f, 1.0f}},
 			{{-0.5f, +0.5f, -0.5f}, {0.0f, 0.0f, -1.0f}, {0.0f, 1.0f}},
 
+			// Правая грань (X+)
 			{{+0.5f, -0.5f, -0.5f}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}},
 			{{+0.5f, -0.5f, +0.5f}, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}},
 			{{+0.5f, +0.5f, +0.5f}, {1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}},
 			{{+0.5f, +0.5f, -0.5f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}},
 
+			// Передняя грань (Z+)
 			{{+0.5f, -0.5f, +0.5f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
 			{{-0.5f, -0.5f, +0.5f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}},
 			{{-0.5f, +0.5f, +0.5f}, {0.0f, 0.0f, 1.0f}, {1.0f, 1.0f}},
 			{{+0.5f, +0.5f, +0.5f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}},
 
+			// Левая грань (X-)
 			{{-0.5f, -0.5f, +0.5f}, {-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}},
 			{{-0.5f, -0.5f, -0.5f}, {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}},
 			{{-0.5f, +0.5f, -0.5f}, {-1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}},
 			{{-0.5f, +0.5f, +0.5f}, {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}},
 
+			// Нижняя грань (Y-)
 			{{-0.5f, -0.5f, +0.5f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f}},
 			{{+0.5f, -0.5f, +0.5f}, {0.0f, -1.0f, 0.0f}, {1.0f, 0.0f}},
 			{{+0.5f, -0.5f, -0.5f}, {0.0f, -1.0f, 0.0f}, {1.0f, 1.0f}},
 			{{-0.5f, -0.5f, -0.5f}, {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f}},
 
+			// Верхняя грань (Y+)
 			{{-0.5f, +0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},
 			{{+0.5f, +0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f}},
 			{{+0.5f, +0.5f, +0.5f}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}},
 			{{-0.5f, +0.5f, +0.5f}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f}},
 		};
 
+		// 36 индексов для 12 треугольников (6 граней по 2 треугольника)
 		std::vector<uint32_t> indices = {
-			0, 1, 2, 2, 3, 0,
-			4, 5, 6, 6, 7, 4,
-			8, 9, 10, 10, 11, 8,
-			12, 13, 14, 14, 15, 12,
-			16, 17, 18, 18, 19, 16,
-			20, 21, 22, 22, 23, 20,
+			0, 1, 2, 2, 3, 0,       // Задняя грань
+			4, 5, 6, 6, 7, 4,       // Правая грань
+			8, 9, 10, 10, 11, 8,    // Передняя грань
+			12, 13, 14, 14, 15, 12, // Левая грань
+			16, 17, 18, 18, 19, 16, // Нижняя грань
+			20, 21, 22, 22, 23, 20, // Верхняя грань
 		};
 
+		// Создание вершинного буфера на GPU
 		cube_mesh.vertex_buffer = new veekay::graphics::Buffer(
 			vertices.size() * sizeof(Vertex), vertices.data(),
 			VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
 
+		// Создание индексного буфера на GPU
 		cube_mesh.index_buffer = new veekay::graphics::Buffer(
 			indices.size() * sizeof(uint32_t), indices.data(),
 			VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
@@ -581,39 +582,17 @@ void initialize(VkCommandBuffer cmd) {
 		cube_mesh.indices = uint32_t(indices.size());
 	}
 
-	// NOTE: Add models to scene
-	models.emplace_back(Model{
-		.mesh = plane_mesh,
-		.transform = Transform{},
-		.albedo_color = veekay::vec3{1.0f, 1.0f, 1.0f}
-	});
-
+	// Добавление вращающегося куба в сцену
 	models.emplace_back(Model{
 		.mesh = cube_mesh,
 		.transform = Transform{
-			.position = {-2.0f, -0.5f, -1.5f},
+			.position = {0.0f, 0.0f, 0.0f}, // Куб в центре
 		},
-		.albedo_color = veekay::vec3{1.0f, 0.0f, 0.0f}
-	});
-
-	models.emplace_back(Model{
-		.mesh = cube_mesh,
-		.transform = Transform{
-			.position = {1.5f, -0.5f, -0.5f},
-		},
-		.albedo_color = veekay::vec3{0.0f, 1.0f, 0.0f}
-	});
-
-	models.emplace_back(Model{
-		.mesh = cube_mesh,
-		.transform = Transform{
-			.position = {0.0f, -0.5f, 1.0f},
-		},
-		.albedo_color = veekay::vec3{0.0f, 0.0f, 1.0f}
+		.albedo_color = veekay::vec3{1.0f, 0.0f, 1.0f} // Оранжевый цвет
 	});
 }
 
-// NOTE: Destroy resources here, do not cause leaks in your program!
+// Очистка ресурсов
 void shutdown() {
 	VkDevice& device = veekay::app.vk_device;
 
@@ -622,9 +601,6 @@ void shutdown() {
 
 	delete cube_mesh.index_buffer;
 	delete cube_mesh.vertex_buffer;
-
-	delete plane_mesh.index_buffer;
-	delete plane_mesh.vertex_buffer;
 
 	delete model_uniforms_buffer;
 	delete scene_uniforms_buffer;
@@ -638,50 +614,111 @@ void shutdown() {
 	vkDestroyShaderModule(device, vertex_shader_module, nullptr);
 }
 
+// Обновление состояния сцены каждый кадр
 void update(double time) {
-	ImGui::Begin("Controls:");
+	// Вычисление delta_time
+	double delta_time = time - last_time;
+	last_time = time;
+
+	// UI для управления скоростью вращения куба
+	ImGui::Begin("Rotating Cube Controls");
+	ImGui::Text("Lab 1 - Variant 1: Rotating Cube");
+	ImGui::Separator();
+	
+	// Слайдер для изменения скорости вращения
+	ImGui::SliderFloat("Speed", &rotation_speed, -180.0f, 180.0f);
+	
+	// Кнопка сброса скорости
+	if (ImGui::Button("Reset Speed")) {
+		rotation_speed = 0.0f;
+	}
+	
+	ImGui::Separator();
+	
+	// Отображение текущего угла поворота
+	if (models.size() > 0) {
+		float current_angle_degrees = toDegrees(models[0].transform.rotation.y);
+		// Нормализуем угол в диапазон [0, 360)
+		while (current_angle_degrees < 0.0f) current_angle_degrees += 360.0f;
+		while (current_angle_degrees >= 360.0f) current_angle_degrees -= 360.0f;
+		
+		ImGui::Text("Current Y rotation: %.1f degrees", current_angle_degrees);
+	}
+	
 	ImGui::End();
 
-	if (!ImGui::IsWindowHovered()) {
+	// Управление камерой (только когда курсор не над UI)
+	if (!ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered()) {
 		using namespace veekay::input;
 
+		// Вращение камеры при зажатой левой кнопке мыши
 		if (mouse::isButtonDown(mouse::Button::left)) {
 			auto move_delta = mouse::cursorDelta();
-
-			// TODO: Use mouse_delta to update camera rotation
 			
-			auto view = camera.view();
+			// Обновление поворота камеры на основе движения мыши
+			camera.rotation.y += toRadians(move_delta.x * 0.1f);
+			camera.rotation.x += toRadians(move_delta.y * 0.1f);
+			
+			// Ограничение наклона камеры, чтобы избежать переворота
+			const float max_pitch = toRadians(89.0f);
+			if (camera.rotation.x > max_pitch) camera.rotation.x = max_pitch;
+			if (camera.rotation.x < -max_pitch) camera.rotation.x = -max_pitch;
+		}
 
-			// TODO: Calculate right, up and front from view matrix
-			veekay::vec3 right = {1.0f, 0.0f, 0.0f};
-			veekay::vec3 up = {0.0f, -1.0f, 0.0f};
-			veekay::vec3 front = {0.0f, 0.0f, 1.0f};
+		// Вычисление векторов направления камеры
+		float pitch = camera.rotation.x;
+		float yaw = camera.rotation.y;
+		
+		veekay::vec3 front = {
+			cos(pitch) * sin(yaw),
+			sin(pitch),
+			cos(pitch) * cos(yaw)
+		};
+		
+		veekay::vec3 world_up = {0.0f, 1.0f, 0.0f};
+		veekay::vec3 right = veekay::vec3::normalized(veekay::vec3::cross(front, world_up));
+		veekay::vec3 up = veekay::vec3::cross(right, front);
 
-			if (keyboard::isKeyDown(keyboard::Key::w))
-				camera.position += front * 0.1f;
+		// Перемещение камеры клавишами WASD/QZ
+		float speed = 2.0f * delta_time;
+		
+		if (keyboard::isKeyDown(keyboard::Key::w))
+			camera.position += front * speed;
+		if (keyboard::isKeyDown(keyboard::Key::s))
+			camera.position -= front * speed;
+		if (keyboard::isKeyDown(keyboard::Key::d))
+			camera.position += right * speed;
+		if (keyboard::isKeyDown(keyboard::Key::a))
+			camera.position -= right * speed;
+		if (keyboard::isKeyDown(keyboard::Key::q))
+			camera.position += up * speed;
+		if (keyboard::isKeyDown(keyboard::Key::z))
+			camera.position -= up * speed;
+	}
 
-			if (keyboard::isKeyDown(keyboard::Key::s))
-				camera.position -= front * 0.1f;
-
-			if (keyboard::isKeyDown(keyboard::Key::d))
-				camera.position += right * 0.1f;
-
-			if (keyboard::isKeyDown(keyboard::Key::a))
-				camera.position -= right * 0.1f;
-
-			if (keyboard::isKeyDown(keyboard::Key::q))
-				camera.position += up * 0.1f;
-
-			if (keyboard::isKeyDown(keyboard::Key::z))
-				camera.position -= up * 0.1f;
+	// Обновление вращения куба вокруг оси Y
+	if (models.size() > 0) {
+		// Увеличиваем угол вращения пропорционально времени и скорости
+		models[0].transform.rotation.y += toRadians(rotation_speed * delta_time);
+		
+		// Нормализация угла
+		const float two_pi = 2.0f * M_PI;
+		if (models[0].transform.rotation.y >= two_pi) {
+			models[0].transform.rotation.y -= two_pi;
+		} else if (models[0].transform.rotation.y < 0.0f) {
+			models[0].transform.rotation.y += two_pi;
 		}
 	}
 
+	// Обновление uniform-буферов
 	float aspect_ratio = float(veekay::app.window_width) / float(veekay::app.window_height);
+	
+	// SceneUniforms: матрица вида-проекции
 	SceneUniforms scene_uniforms{
 		.view_projection = camera.view_projection(aspect_ratio),
 	};
 
+	// ModelUniforms: матрица модели и цвет для каждого объекта
 	std::vector<ModelUniforms> model_uniforms(models.size());
 	for (size_t i = 0, n = models.size(); i < n; ++i) {
 		const Model& model = models[i];
@@ -691,23 +728,24 @@ void update(double time) {
 		uniforms.albedo_color = model.albedo_color;
 	}
 
+	// Копирование в GPU буферы
 	*(SceneUniforms*)scene_uniforms_buffer->mapped_region = scene_uniforms;
 
-	const size_t alignment =
-		veekay::graphics::Buffer::structureAlignment(sizeof(ModelUniforms));
+	const size_t alignment = veekay::graphics::Buffer::structureAlignment(sizeof(ModelUniforms));
 
 	for (size_t i = 0, n = model_uniforms.size(); i < n; ++i) {
 		const ModelUniforms& uniforms = model_uniforms[i];
-
 		char* const pointer = static_cast<char*>(model_uniforms_buffer->mapped_region) + i * alignment;
 		*reinterpret_cast<ModelUniforms*>(pointer) = uniforms;
 	}
 }
 
+// Запись команд рендеринга
 void render(VkCommandBuffer cmd, VkFramebuffer framebuffer) {
 	vkResetCommandBuffer(cmd, 0);
 
-	{ // NOTE: Start recording rendering commands
+	// Начало записи команд
+	{
 		VkCommandBufferBeginInfo info{
 			.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
 			.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -716,8 +754,9 @@ void render(VkCommandBuffer cmd, VkFramebuffer framebuffer) {
 		vkBeginCommandBuffer(cmd, &info);
 	}
 
-	{ // NOTE: Use current swapchain framebuffer and clear it
-		VkClearValue clear_color{.color = {{0.1f, 0.1f, 0.1f, 1.0f}}};
+	// Начало render pass с очисткой цвета и глубины
+	{
+		VkClearValue clear_color{.color = {{0.1f, 0.1f, 0.15f, 1.0f}}}; // Темно-синий фон
 		VkClearValue clear_depth{.depthStencil = {1.0f, 0}};
 
 		VkClearValue clear_values[] = {clear_color, clear_depth};
@@ -739,33 +778,39 @@ void render(VkCommandBuffer cmd, VkFramebuffer framebuffer) {
 		vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
 	}
 
+	// Привязка графического пайплайна
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 	VkDeviceSize zero_offset = 0;
 
 	VkBuffer current_vertex_buffer = VK_NULL_HANDLE;
 	VkBuffer current_index_buffer = VK_NULL_HANDLE;
 
-	const size_t model_uniorms_alignment =
+	const size_t model_uniforms_alignment =
 		veekay::graphics::Buffer::structureAlignment(sizeof(ModelUniforms));
 
+	// Отрисовка всех моделей
 	for (size_t i = 0, n = models.size(); i < n; ++i) {
 		const Model& model = models[i];
 		const Mesh& mesh = model.mesh;
 
+		// Привязка вершинного буфера (если изменился)
 		if (current_vertex_buffer != mesh.vertex_buffer->buffer) {
 			current_vertex_buffer = mesh.vertex_buffer->buffer;
 			vkCmdBindVertexBuffers(cmd, 0, 1, &current_vertex_buffer, &zero_offset);
 		}
 
+		// Привязка индексного буфера (если изменился)
 		if (current_index_buffer != mesh.index_buffer->buffer) {
 			current_index_buffer = mesh.index_buffer->buffer;
 			vkCmdBindIndexBuffer(cmd, current_index_buffer, zero_offset, VK_INDEX_TYPE_UINT32);
 		}
 
-		uint32_t offset = i * model_uniorms_alignment;
+		// Привязка descriptor set с динамическим смещением для ModelUniforms
+		uint32_t offset = i * model_uniforms_alignment;
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout,
-		                    0, 1, &descriptor_set, 1, &offset);
+		                        0, 1, &descriptor_set, 1, &offset);
 
+		// Команда отрисовки индексированных треугольников
 		vkCmdDrawIndexed(cmd, mesh.indices, 1, 0, 0, 0);
 	}
 
